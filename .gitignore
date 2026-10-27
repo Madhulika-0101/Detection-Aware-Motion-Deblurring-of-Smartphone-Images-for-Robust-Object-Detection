@@ -1,0 +1,28 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Large data and generated outputs (root only)
+/data/
+/spotcheck/
+*.jpg
+*.zip
+
+# Model weights, exports, caches
+*.pt
+*.pth
+*.onnx
+*.torchscript
+*.engine
+*.cache
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

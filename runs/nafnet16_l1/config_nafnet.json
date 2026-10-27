@@ -1,0 +1,55 @@
+{
+  "name": "nafnet16_l1",
+  "arch": "nafnet",
+  "width": 16,
+  "lambda_f": 0.0,
+  "lambda_d": 0.0,
+  "det_weights": "yolov8n.pt",
+  "det_layers": [
+    4,
+    6,
+    9
+  ],
+  "epochs": 30,
+  "batch_size": 4,
+  "accum": 4,
+  "crop": 256,
+  "crops_per_image": 2,
+  "lr": 0.0002,
+  "min_lr": 1e-06,
+  "weight_decay": 0.0001,
+  "warmup_steps": 100,
+  "grad_clip": 1.0,
+  "workers": 2,
+  "seed": 42,
+  "amp": true,
+  "amp_dtype": "fp16",
+  "val_every": 1,
+  "val_n": 48,
+  "val_tile": 512,
+  "resume": false,
+  "pilot": false,
+  "max_iters": 0,
+  "time_budget_min": 60.0,
+  "cfg": {
+    "arch": "nafnet",
+    "width": 16,
+    "middle_blk_num": 2,
+    "enc_blk_nums": [
+      1,
+      1,
+      2,
+      4
+    ],
+    "dec_blk_nums": [
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "params_m": 1.991923,
+  "best_val_psnr": 25.019393796770956,
+  "train_minutes": 48.79911263783773,
+  "peak_vram_gib": 1.1147079467773438
+}

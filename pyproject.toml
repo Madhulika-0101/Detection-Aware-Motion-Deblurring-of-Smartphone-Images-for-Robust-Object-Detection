@@ -1,0 +1,45 @@
+[project]
+name = "deblurdet"
+version = "0.1.0"
+description = "Detection-aware motion deblurring of smartphone images (SloMoBlur) - laptop-scale CV project"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "torch>=2.5",
+    "torchvision",
+    "ultralytics>=8.3",
+    "opencv-python>=4.9",
+    "numpy",
+    "scipy",
+    "scikit-image",
+    "lpips",
+    "pillow",
+    "pandas",
+    "matplotlib",
+    "tqdm",
+    "pyyaml",
+    "gradio>=4.40",
+]
+
+[project.optional-dependencies]
+onnx = ["onnx", "onnxruntime", "onnxscript"]
+
+[project.scripts]
+deblurdet = "deblurdet.cli:main"
+
+# ---- PyTorch CUDA 13.0 wheels on Windows (matches your cu130 build) ----
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deblurdet"]
