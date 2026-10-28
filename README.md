@@ -1,203 +1,245 @@
-# DeblurDet - Detection-Aware Motion Deblurring of Smartphone Images
+# DeblurDet – Detection-Aware Motion Deblurring of Smartphone Images
 
-Computer Vision end-semester project (S Madhulika, BL.AI.U4AID24061).
-A compact NAFNet-style deblurring network trained on **SloMoBlur** with L1 + FFT-amplitude + a
-**detection-aware feature loss** from a frozen YOLOv8n, evaluated by how much it helps a held-out
-detector (YOLOv8s) on motion-blurred smartphone photos. Everything runs on a 4 GB RTX 3050 laptop GPU.
+Computer Vision end-semester project. Everything runs on a laptop with an
+NVIDIA RTX 3050 (4 GB VRAM) under Windows 11, using `uv`.
+
+The project asks: **can a small deblurring network, trained on SloMoBlur blur–sharp pairs and run before an
+off-the-shelf detector, recover the detection accuracy that motion blur destroys?**
+
+**Short answer (on this data and compute budget): no – but adapting the detector to blurred images does.**
+The full write-up (all experiments, the diagnosis and the limitations) is the Word report in `docs/`.
 
 ```
 blurred --> [NAFNet-16, FP16] --> restored --> YOLOv8s (evaluation only)
 training loss = L1 + 0.1 * FFT-amplitude L1 + lambda_d * || YOLOv8n-features(restored) - YOLOv8n-features(sharp) ||_1
 pseudo ground truth = YOLOv8m (conf >= 0.5) on the SHARP test image
+control experiment  = YOLOv8s fine-tuned directly on BLURRED images with the sharp-frame pseudo-labels
 ```
 
 ---------------------------------------------------------------------------------------------------
 
-## 1. What is different from the written plan (read this once)
+## 1. Key results
 
-| Plan | This implementation | Why |
-|---|---|---|
-| ~6000 / 600 / 1000 pairs | **~1430 / 160 / 450 pairs** (scene-disjoint) | Your download `40000_42045` holds **2046 pairs**. Splits are 70 / 8 / 22 %. To get closer to the plan, download more folders of `masterda/SloMoBlur` and pass several paths to `--raw-dir`. |
-| "split by scene" | Scenes are **inferred**: consecutive file ids are grouped until the 32x32 thumbnail changes by more than `--scene-thr` (0.15). Whole scenes go to one split. | The dataset has no scene/video id. The script prints scene statistics and asserts no scene is shared between splits. Check `data/prepare_summary.json` and tune `--scene-thr` if needed. |
-| Detection loss on "backbone features" | YOLOv8n layers **4, 6, 9** (backbone outputs at strides 8/16/32); each layer's L1 is divided by the mean \|target feature\| | Makes `lambda_d` in {0.01, 0.05, 0.1} scale-free. `--det-layers 15 18 21` uses the neck features instead. |
-| Checkpoint "by val PSNR and detection score" | `best.pt` = best **val PSNR**. The detection score on val is used to **choose lambda_d** (section 4.5). | Running a detector inside every epoch would cost too much laptop time. |
-| mAP | Own COCO-style implementation (`detect.py`, 101-point AP, IoU 0.5:0.95), recall/precision/FP per image at conf >= 0.25, IoU 0.5 | No pycocotools build needed on Windows; unit-checked (perfect = 1.0, empty = 0). |
-| Evaluation set | All metrics (PSNR/SSIM/LPIPS and detection) use test images with **>= 1 pseudo-label box**, and the terciles are computed on that set | One consistent set for every table. |
-| NAFNet output layer | Zero-initialised, so training starts from "output = input" | Stable start for short laptop runs. |
+532 test images (4 scenes), YOLOv8s evaluated against YOLOv8m pseudo-labels from the sharp frames.
 
-Licences: the dataset page lists **CC-BY-SA-4.0** (confirm on the dataset card). Ultralytics YOLO is **AGPL-3.0** - fine for coursework, cite it.
+| Input / model | mAP@0.5 | Recall | PSNR (dB) |
+|---|---|---|---|
+| Sharp image (upper reference) | 0.645 | 0.920 | – |
+| **Blurred image, no restoration** | **0.257** | **0.352** | 25.97 |
+| Unsharp mask / Wiener (fixed kernel) | 0.238 / 0.219 | 0.342 / 0.279 | 24.15 / 21.98 |
+| Small U-Net (L1) | 0.248 | 0.356 | 26.03 |
+| NAFNet-16 (L1 only) | 0.256 | 0.352 | 26.01 |
+| DeblurDet (L1 + FFT + detection loss, lambda_d = 0.05) | 0.256 | 0.356 | 26.03 |
+| **YOLOv8s fine-tuned on blurred images** (2 seeds) | **0.383 / 0.384** | **0.702 / 0.701** | – |
+| YOLOv8s fine-tuned on *sharp* images (control), blurred test input | 0.182 | 0.278 | – |
+
+* **Blur is costly:** detection falls from 0.645 to 0.257 mAP@0.5 and recall from 0.92 to 0.35.
+* **No restoration model helped.** Nine trained variants (U-Net, NAFNet-16/24, loss ablations, lambda_d from 0.01 to 1.0)
+  stayed within +0.06 dB of the blurred input; the training L1 loss stayed at the level of the identity map, and the
+  detection loss fell only about 2 % even at lambda_d = 1.0.
+* **Not a noise or alignment floor** (data diagnostic): static regions agree closely and the pairs are aligned to a fraction of a
+  pixel. The best-supported explanation is temporal ambiguity: the sharp reference is one instant of a long averaged
+  window and contains objects that are barely visible in the blurred frame. Under-training (about 5,000 updates) and the
+  small number of scenes (24) are **not** excluded.
+* **Detector adaptation works:** fine-tuning YOLOv8s on blurred images doubles recall, reproducibly across two seeds, all blur
+  terciles and all nine test blocks; fine-tuning on sharp images does not. The gain also holds under added noise
+  (+0.114 mAP@0.5) and darkening (+0.125), versus +0.126 unperturbed.
+* **Practical:** training uses 1.1–1.7 GiB of VRAM; NAFNet-16 restores a 1,280×720 image in about 115 ms (about 220 ms tiled).
+
+Caveats to keep in mind: only 4 test scenes, pseudo-labels instead of human labels, one seed per restoration model,
+the fine-tuned detector is a specialist (0.351 mAP on sharp images, forgets rare classes such as *backpack*), and no
+independent real-photo test was done. See Section 9 and the report.
 
 ---------------------------------------------------------------------------------------------------
 
-## 2. Setup (Windows 11, PowerShell)
+## 2. Repository layout
+
+```
+pyproject.toml, uv.lock       uv project; PyTorch cu130 wheels on Windows
+.python-version               3.12
+scripts/run_core.ps1          chained core pipeline (edit the path and epochs)
+src/deblurdet/
+  cli.py                      command dispatcher:  uv run python -m deblurdet <command>
+  prepare.py                  pairing, resize, blur PSNR, scene grouping, scene-disjoint splits, QC overlays
+  pseudo_labels.py            YOLOv8m reference boxes on sharp images
+  spotcheck.py                sheet for a manual check of the pseudo-labels
+  dataset.py  restore.py      random-crop dataset;  full / tiled FP16 inference
+  models/nafnet.py unet.py    reduced NAFNet (1.99 M params), small U-Net (1.95 M)
+  losses.py                   FFT-amplitude loss + frozen-YOLOv8n feature loss
+  train.py experiments.py     training loop (AMP, accumulation, resume, pilot);  core / ablation run groups
+  classical.py                unsharp mask, Wiener deconvolution
+  detect.py                   YOLO wrapper + COCO-style mAP / recall / precision / FP implementation
+  evaluate.py report.py       per-image results -> overall and per-blur-tercile tables
+  benchmark.py figures.py infer.py demo.py export_onnx.py check.py
+  diagnose.py                 data diagnostic (why can the L1 loss not go below the identity level?)
+  finetune_det.py             detector fine-tuning control experiment
+docs/                         report (.docx) and the small result files kept for reference
+data/  runs/  results/        generated locally, not committed (see .gitignore)
+```
+
+---------------------------------------------------------------------------------------------------
+
+## 3. Requirements and setup
+
+Windows 11 with an NVIDIA GPU (developed on an RTX 3050 Laptop GPU, 4 GB; driver supporting CUDA 13.x).
 
 ```powershell
-# 1) install uv (once)
+# install uv once
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 
-# 2) in the project folder (the one containing pyproject.toml)
 cd path\to\deblurdet
-uv sync                                  # downloads Python 3.12, PyTorch +cu130, Ultralytics, ...
-
-# 3) verify GPU, FP16, model forward pass, downloads YOLOv8 n/s/m + LPIPS weights
-uv run python -m deblurdet check
+uv sync                                    # Python 3.12, PyTorch +cu130, Ultralytics, ...
+uv run python -m deblurdet check           # GPU, FP16, model forward passes, downloads YOLOv8 n/s/m + LPIPS weights
 ```
 
-`pyproject.toml` routes `torch`/`torchvision` on Windows to `https://download.pytorch.org/whl/cu130`
-(your CUDA 13.0 build; the 13.1 driver is backward compatible). `uv` installs the newest build on that index;
-to match your exact version add `"torch==2.14.1"` to `dependencies` and run `uv sync` again.
-`check` must print `torch ... +cu130`, your RTX 3050 and `All good.`
+`pyproject.toml` sends `torch` / `torchvision` on Windows to `https://download.pytorch.org/whl/cu130`.
+`check` must print `torch ... +cu130`, your GPU name and `All good.` Optional ONNX tools: `uv sync --extra onnx`.
 
-Optional ONNX export: `uv sync --extra onnx`.
-
-> Always run commands as `uv run python -m deblurdet <command>` (the `python -m` form is the safest with
-> Windows DataLoader worker processes). `uv run python -m deblurdet --help` lists the commands.
+> Always run commands as `uv run python -m deblurdet <command>` (safest with Windows DataLoader workers).
+> `uv run python -m deblurdet --help` lists all commands; `<command> --help` lists its options.
 
 ---------------------------------------------------------------------------------------------------
 
-## 3. Data
+## 4. Data
 
-Expected raw layout (the folder you downloaded):
+Download the folder `40000_42045` of `masterda/SloMoBlur` from Hugging Face. Expected layout:
 
 ```
 C:\Users\madhu\Downloads\40000_42045\blurred\SloMoBlur_40000.png ...
 C:\Users\madhu\Downloads\40000_42045\groundtruth\SloMoBlur_40000.png ...
 ```
-Pairs are matched by the number in the file name. (Your message said "4000 - 42045"; the folder on
-Hugging Face is `40000_42045`.) Free disk space needed: roughly 6-8 GB for the resized PNG copies in `data\`.
+
+Pairs are matched by the number in the file name. This subset has **2,046 pairs**, which `prepare` turns into
+1,332 train / 182 validation / 532 test pairs (24 automatically inferred scenes; whole scenes go to one split).
+Allow about 6–8 GB of free disk space for the resized copies in `data/`.
+**The data is not part of this repository.** The dataset page lists a CC-BY-SA-4.0 licence (confirm on the dataset card).
 
 ---------------------------------------------------------------------------------------------------
 
-## 4. Run the whole project
+## 5. Reproducing the experiments
 
-All outputs are written under the current folder: `data\`, `runs\`, `results\`.
-Use `--root D:\somewhere` before the command name to write elsewhere.
+Outputs go to `data/`, `runs/` and `results/` under the current folder (`--root DIR` before the command name changes this).
+Times are those measured on the RTX 3050 laptop.
 
-### 4.1 Prepare data (plan week 2)
+### 5.1 Data and baselines
 ```powershell
 uv run python -m deblurdet prepare --raw-dir C:\Users\madhu\Downloads\40000_42045
-```
-Resizes every pair identically (long side <= 1280), stores blur PSNR per pair (the blur-severity measure),
-groups scenes, creates scene-disjoint splits, writes `data\manifest.csv`, `data\splits\*.txt` and alignment
-overlays in `data\qc\` (**open two or three and check blur/sharp are aligned**).
-
-### 4.2 Pseudo ground truth + spot check
-```powershell
 uv run python -m deblurdet pseudo-labels --split val
 uv run python -m deblurdet pseudo-labels --split test
-uv run python -m deblurdet spotcheck --n 50          # makes results\spotcheck\*.jpg + spotcheck.csv
-# open the images, fill n_correct / n_wrong / n_missed in the CSV, save, then:
-uv run python -m deblurdet spotcheck --summarize     # precision/recall of the pseudo-labels (report this)
-```
-
-### 4.3 Baselines without training (plan week 3)
-```powershell
 uv run python -m deblurdet evaluate --split test --methods sharp blurred unsharp wiener
 ```
-Produces the "sharp (upper reference)", "no restoration" and "classical sharpening" rows.
+Check `data\qc\*.jpg` (alignment overlays) and `data\prepare_summary.json`. Change `--scene-thr` if the scene counts look wrong.
 
-### 4.4 Pilot, then train (plan weeks 3-5)
-**Always run the pilot first.** It trains 200 iterations, prints seconds/iteration and peak VRAM, and
-suggests an epoch count for a time budget.
+### 5.2 Restoration models (30 epochs each)
 ```powershell
-uv run python -m deblurdet train --name deblurdet --arch nafnet --lambda-f 0.1 --lambda-d 0.05 --pilot --time-budget-min 60
-```
-With ~1430 train pairs, 2 crops per image and batch 4, one epoch = ~715 micro-iterations. Then train the core set
-(U-Net L1, NAFNet-16 L1, DeblurDet) - same data, crop, optimizer and epochs for all:
-```powershell
-uv run python -m deblurdet experiments --group core --epochs 30
-```
-Runs that already finished are skipped, interrupted runs resume from `last.pt`. A single model by hand:
-```powershell
-uv run python -m deblurdet train --name deblurdet --arch nafnet --width 16 --lambda-f 0.1 --lambda-d 0.05 --epochs 30
-```
-Defaults: AdamW, lr 2e-4 cosine, 256x256 crops, batch 4 x accumulation 4 (effective 16), FP16 autocast,
-gradient clipping 1.0, 2 workers. Keep the laptop plugged in and ventilated; GPU throttling is the main cause of
-slow epochs. If you run out of VRAM: `--batch-size 2 --accum 8`.
-
-### 4.5 Choose lambda_d on the validation set (plan week 5)
-```powershell
-uv run python -m deblurdet experiments --group lambda --epochs 30        # deblurdet (0.05), abl_ld001, abl_ld010
-uv run python -m deblurdet evaluate --split val --methods blurred nafnet16_l1 deblurdet abl_ld001 abl_ld010
-```
-Pick the lambda_d with the best val mAP@0.5 (and look at FP/img). If it is not 0.05, retrain the main model with
-`experiments --group core --lambda-d-main 0.1 --suffix _final` and use that run as "DeblurDet".
-
-### 4.6 Ablations and evaluation on test (plan week 6)
-```powershell
-uv run python -m deblurdet experiments --group ablation --epochs 30      # no-det, no-freq, lambda 0.01/0.1, width 24
-uv run python -m deblurdet evaluate --split test                         # every method found in runs\
-uv run python -m deblurdet report --split test                           # re-print tables any time
-```
-Output: `results\test\summary.md` / `summary.csv` - one table for all test images and one each for the heavy /
-medium / light blur terciles, with mAP@0.5, mAP@0.5:0.95, recall, precision, FP per image, PSNR, SSIM, LPIPS,
-ms/image and "delta mAP50 vs blurred". Second seed (optional):
-`experiments --group core --seed 43 --suffix _seed43`, then evaluate again.
-
-### 4.7 Analysis, robustness, demo (plan weeks 7-8)
-```powershell
-uv run python -m deblurdet figures --kind qualitative                    # blurred | unsharp | NAFNet | DeblurDet | sharp + boxes
-uv run python -m deblurdet figures --kind failures --method deblurdet    # worst cases vs blurred
-uv run python -m deblurdet figures --kind curves                         # training curves
-uv run python -m deblurdet figures --kind severity --methods blurred nafnet16_l1 deblurdet sharp
-
-# robustness: perturb the blurred input (noise / dark / bright), same pseudo-labels
-uv run python -m deblurdet evaluate --split test --methods blurred nafnet16_l1 deblurdet --perturb noise
-uv run python -m deblurdet evaluate --split test --methods blurred nafnet16_l1 deblurdet --perturb dark
-
-# your own phone photos (not used in training); resized to <= 1280 px like the training data
-uv run python -m deblurdet infer --ckpt runs\deblurdet\best.pt --input C:\path\to\photos --output outputs --detect
-
-# latency / VRAM / params table, local demo, optional ONNX
+uv run python -m deblurdet train --name deblurdet --arch nafnet --lambda-f 0.1 --lambda-d 0.05 --pilot   # timing run first
+uv run python -m deblurdet experiments --group core --epochs 30        # unet_l1 (32 min), nafnet16_l1 (49 min), deblurdet (65 min)
+uv run python -m deblurdet experiments --group ablation --epochs 30    # no-det, no-FFT, lambda_d 0.01 / 0.1, width 24 (about 68 min)
+uv run python -m deblurdet train --name ld050 --arch nafnet --lambda-f 0.1 --lambda-d 0.5 --epochs 30    # 70 min
+uv run python -m deblurdet train --name ld100 --arch nafnet --lambda-f 0.1 --lambda-d 1.0 --epochs 30    # 80 min
+uv run python -m deblurdet evaluate --split test                        # every method found in runs\ -> results\test\summary.md
+uv run python -m deblurdet evaluate --split val --methods blurred nafnet16_l1 deblurdet abl_ld010 ld050 ld100 --no-lpips
 uv run python -m deblurdet benchmark
-uv run python -m deblurdet demo --ckpt runs\deblurdet\best.pt            # http://127.0.0.1:7860
-uv run python -m deblurdet export-onnx --ckpt runs\deblurdet\best.pt     # needs: uv sync --extra onnx
 ```
-`scripts\run_core.ps1` chains the core steps (edit the path and epochs at the top).
+Finished runs are skipped; interrupted runs resume from `last.pt`. Keep the laptop plugged in and ventilated; use
+`--batch-size 2 --accum 8` if you run out of VRAM.
+
+### 5.3 Diagnostics
+```powershell
+uv run python -m deblurdet train --name probe --arch nafnet --lr 1e-3 --accum 1 --warmup-steps 200 --epochs 5 --val-n 24
+uv run python -m deblurdet diagnose --split train --n 60        # results\diagnose\diagnose.json + pairs.png
+uv run python -m deblurdet figures --kind qualitative
+uv run python -m deblurdet figures --kind failures --method ld100
+uv run python -m deblurdet figures --kind curves
+```
+
+### 5.4 Detector-adaptation control experiment
+```powershell
+uv run python -m deblurdet pseudo-labels --split train
+uv run python -m deblurdet finetune-det --epochs 25 --batch 8                       # about 16 min
+uv run python -m deblurdet evaluate --split test --methods blurred sharp --det-weights runs\yolo_ft\ft_blurred\weights\best.pt --tag ft_blurred --no-lpips
+uv run python -m deblurdet finetune-det --source sharp --epochs 25 --batch 8        # control: sharp training images
+uv run python -m deblurdet evaluate --split test --methods blurred sharp --det-weights runs\yolo_ft\ft_sharp\weights\best.pt --tag ft_sharp --no-lpips
+uv run python -m deblurdet finetune-det --seed 1 --name ft_blurred_s1 --epochs 25 --batch 8   # second seed
+uv run python -m deblurdet evaluate --split test --methods blurred sharp --det-weights runs\yolo_ft\ft_blurred_s1\weights\best.pt --tag ft_blurred_s1 --no-lpips
+```
+Rows tagged `[detector fine-tuned: ...]` appear next to the off-the-shelf rows in `results\test\summary.md`.
+
+### 5.5 Robustness (perturbation applied to the blurred input only)
+```powershell
+uv run python -m deblurdet evaluate --split test --methods blurred nafnet16_l1 deblurdet --perturb noise --no-lpips
+uv run python -m deblurdet evaluate --split test --methods blurred nafnet16_l1 deblurdet --perturb dark --no-lpips
+uv run python -m deblurdet evaluate --split test --methods blurred --det-weights runs\yolo_ft\ft_blurred\weights\best.pt --tag ft_blurred --perturb noise --no-lpips
+uv run python -m deblurdet evaluate --split test --methods blurred --det-weights runs\yolo_ft\ft_blurred\weights\best.pt --tag ft_blurred --perturb dark --no-lpips
+```
+Defaults: Gaussian noise sigma = 0.03 (0–1 scale), darkening x 0.5; results in `results\test__noise\` and `results\test__dark\`.
+
+### 5.6 Implemented but not used for the reported results
+```powershell
+uv run python -m deblurdet spotcheck --n 50                    # fill n_correct / n_wrong / n_missed, then add --summarize
+uv run python -m deblurdet infer --ckpt runs\deblurdet\best.pt --input my_photos --output outputs --detect
+uv run python -m deblurdet demo --ckpt runs\deblurdet\best.pt  # local Gradio demo, http://127.0.0.1:7860
+uv run python -m deblurdet export-onnx --ckpt runs\deblurdet\best.pt   # needs: uv sync --extra onnx
+```
 
 ---------------------------------------------------------------------------------------------------
 
-## 5. Project layout
+## 6. Method summary
 
-```
-pyproject.toml            uv project + cu130 PyTorch index
-src/deblurdet/
-  cli.py                  command dispatcher
-  prepare.py              pairing, resize, scene grouping, scene-disjoint splits, manifest
-  pseudo_labels.py        YOLOv8m boxes on sharp images        spotcheck.py   manual pseudo-label check
-  dataset.py              random-crop paired dataset            restore.py     full / tiled FP16 inference
-  models/nafnet.py        reduced NAFNet (width 16, ~2.0 M params)   models/unet.py   small U-Net baseline
-  losses.py               FFT-amplitude loss + frozen-YOLOv8n feature loss
-  train.py                AMP + gradient accumulation + cosine LR + resume + pilot
-  experiments.py          core / lambda / ablation groups
-  classical.py            unsharp mask, Wiener (fixed kernel)
-  detect.py               YOLO wrapper + COCO-style mAP, recall, precision, FP/img
-  evaluate.py / report.py per-image results -> overall + per-tercile tables
-  benchmark.py figures.py infer.py demo.py export_onnx.py check.py
-data/     manifest.csv, processed/{blurred,sharp}/, pseudo/{val,test}/, splits/, qc/
-runs/<name>/   best.pt, last.pt, log.csv, config.json, DONE
-results/       test/summary.{md,csv}, test/<method>.json, figures/, spotcheck/, benchmark.csv
-```
+* **Restoration model:** NAFNet-style U-Net, width 16, encoder blocks [1, 1, 2, 4], 2 middle blocks, residual output, output layer
+  zero-initialised (training starts at the identity map). 1.99 M parameters. Baseline: small CNN U-Net, 1.95 M.
+* **Losses:** `L = L1 + lambda_f * L_FFT + lambda_d * L_det`; `L_det` compares frozen YOLOv8n features (layers 4, 6, 9 =
+  strides 8/16/32) of the restored and sharp crop, each layer divided by the mean target-feature magnitude.
+* **Training:** AdamW, lr 2e-4 cosine to 1e-6, 256x256 crops, batch 4 x accumulation 4, FP16 autocast, 30 epochs
+  (about 5,000 updates), checkpoint chosen by validation PSNR.
+* **Inference:** 512 px tiles, 32 px overlap, linear-ramp blending, FP16.
+* **Evaluation:** YOLOv8s (different from the YOLOv8n in the loss and the YOLOv8m labeller), own COCO-style AP implementation;
+  recall / precision / FP per image at confidence >= 0.25, IoU 0.5; results overall and per blur tercile (terciles of
+  PSNR between blurred and sharp image).
+* **Detector fine-tuning:** YOLOv8s, AdamW lr 3e-4, <= 25 epochs, batch 8, image size 640, default Ultralytics augmentation,
+  trained on blurred (or sharp) training images with the sharp-frame pseudo-labels.
 
-## 6. Troubleshooting
+---------------------------------------------------------------------------------------------------
 
-* **`torch.cuda.is_available()` is False** - `uv sync` pulled a CPU build. Run `uv pip list | findstr torch`; it must
-  end in `+cu130`. Delete `.venv` and `uv sync` again with internet access to download.pytorch.org.
-* **CUDA out of memory** - training: `--batch-size 2 --accum 8`, or `--crop 192`. Inference falls back to smaller tiles by itself.
-* **Epochs much slower than the pilot** - thermal throttling; plug in, raise the laptop, cap other GPU use (browser video).
-  Training can be stopped with Ctrl+C and continued with the same command plus `--resume`.
-* **Windows DataLoader errors** - use `--workers 0` (slower) and always the `python -m deblurdet` form.
-* **Scenes look wrong** (`prepare` warns about a giant scene, or splits are very unbalanced) - change `--scene-thr`
-  (lower = more, smaller scenes) and rerun `prepare`; then rerun `pseudo-labels`.
-* **Full-image vs crop mismatch** - the model trains on 256 px crops but is evaluated on 512 px tiles (`--tile`).
-  Try `--tile 256` or `0` in `evaluate` and keep whichever you state in the report for *all* methods.
-* **Model downloads** - YOLO weights (github.com) and the LPIPS AlexNet weights (download.pytorch.org) are fetched on the
-  first `check`; later runs are offline.
+## 7. Output files
 
-## 7. Honest scope notes (put these in the report)
+| Path | Content |
+|---|---|
+| `data/manifest.csv`, `data/prepare_summary.json` | splits, blur PSNR per pair, scene ids |
+| `data/pseudo/<split>/labels/*.txt`, `index.json` | pseudo ground-truth boxes (YOLO format) |
+| `runs/<name>/best.pt`, `last.pt`, `log.csv`, `config.json`, `DONE` | one folder per trained restoration model |
+| `runs/yolo_ft/<name>/weights/best.pt` | fine-tuned detectors (Ultralytics output) |
+| `results/test/summary.md`, `summary.csv`, `<method>.json` | tables and per-image metrics / detections |
+| `results/test__noise`, `results/test__dark` | robustness tables |
+| `results/benchmark.csv`, `results/diagnose/`, `results/figures/` | latency / VRAM, data diagnostic, figures |
 
-* Blur in SloMoBlur is synthesised by frame averaging; resizing to <= 1280 px shortens the apparent blur (same for all methods).
-* Detection numbers are relative to YOLOv8m pseudo-labels, i.e. "how close to detection on the sharp image", not absolute accuracy.
-* With ~1430 training pairs and a ~2 M-parameter network, do not expect the PSNR of the published large models; a small or
-  negative detection gain is a legitimate finding - report it with the severity breakdown and FP/img.
-* Only code, no numbers, is supplied: fill the tables in the plan from `results\test\summary.md` after your runs.
+---------------------------------------------------------------------------------------------------
+
+## 8. Troubleshooting
+
+* **`torch.cuda.is_available()` is False** – `uv sync` pulled a CPU build. `uv pip list | findstr torch` must show `+cu130`; delete `.venv` and run `uv sync` again with internet access.
+* **CUDA out of memory** – `--batch-size 2 --accum 8` (training) or `--batch 4` (detector fine-tuning). Inference halves its tile size by itself.
+* **Epochs slower than the pilot** – GPU thermal throttling; stop with Ctrl+C and continue with `--resume`.
+* **Windows DataLoader errors** – use `--workers 0` and always the `python -m deblurdet` form.
+* **Scene splits look unbalanced** – adjust `--scene-thr` (lower = more, smaller scenes), then rerun `prepare` and `pseudo-labels`.
+* **First run downloads weights** – YOLOv8 (GitHub) and LPIPS AlexNet (download.pytorch.org); later runs work offline.
+
+---------------------------------------------------------------------------------------------------
+
+## 9. Limitations (read before citing the numbers)
+
+* 24 inferred scenes; validation and test have 4 scenes each, so images are strongly correlated and differences of about 0.02 mAP@0.5 are noise.
+* Reference boxes are YOLOv8m detections on the sharp frame, not human labels; the manual spot check was **not** carried out.
+* One seed per restoration model (two for detector fine-tuning); about 5,000 updates per model, far fewer than published NAFNet recipes.
+* Images were downscaled to <= 1,280 px. No independently captured photographs were evaluated.
+* The robustness test used one noise level, one noise draw per image and one darkening factor.
+* Precision and FP/img are inflated in absolute terms (reference confidence 0.5 vs evaluation 0.25); use them to compare methods.
+
+---------------------------------------------------------------------------------------------------
+
+## 10. Licences and acknowledgements
+
+* Dataset: SloMoBlur (`masterda/SloMoBlur`), listed as CC-BY-SA-4.0 – not redistributed here.
+* Detectors: Ultralytics YOLOv8 (AGPL-3.0). If you add a licence to this repository, AGPL-3.0 is the safe choice.
+* Methods and tools: NAFNet (Chen et al., ECCV 2022), LPIPS (Zhang et al., CVPR 2018), PyTorch, scikit-image, OpenCV, uv.
+* Full reference list: see the report in `docs/`.
