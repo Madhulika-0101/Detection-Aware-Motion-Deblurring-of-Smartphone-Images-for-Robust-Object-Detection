@@ -34,7 +34,7 @@ def _time(fn, n, sync):
 def run(args):
     import pandas as pd
     import torch
-    from .methods import load_checkpoint
+    from .methods import load_model_any
     from .models import count_params
     from .restore import restore_tensor
 
@@ -43,10 +43,9 @@ def run(args):
     cuda = torch.cuda.is_available()
     sync = torch.cuda.synchronize if cuda else (lambda: None)
     for m in methods:
-        path = run_dir(m) / "best.pt"
         for dev_name in (["cuda"] if cuda else []) + (["cpu"] if args.cpu or not cuda else []):
             device = torch.device(dev_name)
-            model, _ = load_checkpoint(path, device)
+            model, _ = load_model_any(m, device)
             x = torch.rand(1, 3, args.height, args.width, device=device)
             for tile in args.tile:
                 if dev_name == "cuda":

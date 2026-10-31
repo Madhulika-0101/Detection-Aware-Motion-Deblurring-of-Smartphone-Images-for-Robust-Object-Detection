@@ -12,6 +12,8 @@ COMMANDS = {
     "spotcheck": ("deblurdet.spotcheck", "Manual spot-check sheet for pseudo-label quality"),
     "diagnose": ("deblurdet.diagnose", "Check why blurred-vs-sharp L1 cannot be reduced (noise/alignment/static areas)"),
     "finetune-det": ("deblurdet.finetune_det", "Control: fine-tune YOLOv8s directly on blurred images (no deblurring)"),
+    "app": ("deblurdet.app_launcher", "Launch the Streamlit demo (live comparison dashboard)"),
+    "pretrained-check": ("deblurdet.pretrained", "Check the downloaded official NAFNet weights in ./weights"),
     "train": ("deblurdet.train", "Train one model (U-Net / NAFNet, any loss mix)"),
     "experiments": ("deblurdet.experiments", "Train the core / ablation model set"),
     "evaluate": ("deblurdet.evaluate", "PSNR/SSIM/LPIPS + detection mAP/recall per method"),

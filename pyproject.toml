@@ -19,6 +19,7 @@ dependencies = [
     "tqdm",
     "pyyaml",
     "gradio>=4.40",
+    "streamlit>=1.50",
 ]
 
 [project.optional-dependencies]

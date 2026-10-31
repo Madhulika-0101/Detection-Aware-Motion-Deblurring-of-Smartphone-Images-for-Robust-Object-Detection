@@ -19,6 +19,9 @@ LABELS = {
     "abl_ld010": "- lambda_d = 0.1",
     "abl_w24": "- width 24",
     "abl_det_s8": "- detector features: stride 8 only",
+    "gopro_w32": "NAFNet pretrained on GoPro, w32 (zero-shot)",
+    "gopro_w64": "NAFNet pretrained on GoPro, w64 (zero-shot)",
+    "reds_w64": "NAFNet pretrained on REDS, w64 (zero-shot)",
 }
 ORDER = list(LABELS)
 
