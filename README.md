@@ -1,6 +1,6 @@
 # DeblurDet – Detection-Aware Motion Deblurring of Smartphone Images
 
-Computer Vision end-semester project. Everything runs on a laptop with an
+Computer Vision end-semester project (S Madhulika, BL.AI.U4AID24061). Everything runs on a laptop with an
 NVIDIA RTX 3050 (4 GB VRAM) under Windows 11, using `uv`.
 
 The project asks: **can a small deblurring network, trained on SloMoBlur blur–sharp pairs and run before an
@@ -71,10 +71,12 @@ src/deblurdet/
   detect.py                   YOLO wrapper + COCO-style mAP / recall / precision / FP implementation
   evaluate.py report.py       per-image results -> overall and per-blur-tercile tables
   benchmark.py figures.py infer.py demo.py export_onnx.py check.py
+  app_launcher.py streamlit_app.py demo_core.py   live Streamlit demo
+  pretrained.py               official NAFNet GoPro / REDS weights loader
   diagnose.py                 data diagnostic (why can the L1 loss not go below the identity level?)
   finetune_det.py             detector fine-tuning control experiment
 docs/                         report (.docx) and the small result files kept for reference
-data/  runs/  results/        generated locally, not committed (see .gitignore)
+data/  runs/  results/  weights/   generated or downloaded locally, not committed (see .gitignore)
 ```
 
 ---------------------------------------------------------------------------------------------------
@@ -181,6 +183,33 @@ uv run python -m deblurdet infer --ckpt runs\deblurdet\best.pt --input my_photos
 uv run python -m deblurdet demo --ckpt runs\deblurdet\best.pt  # local Gradio demo, http://127.0.0.1:7860
 uv run python -m deblurdet export-onnx --ckpt runs\deblurdet\best.pt   # needs: uv sync --extra onnx
 ```
+
+### 5.7 Live demo (Streamlit) and pretrained NAFNet weights
+
+```powershell
+uv sync                                            # installs streamlit as well
+uv run python -m deblurdet app                     # opens http://localhost:8501
+```
+The dashboard shows, for one image, a grid of **restoration variants (columns) x detectors (rows)**; every panel has the boxes with
+*class + confidence*, object count, mean confidence and a detections table. Modes: **Your image** (upload or camera),
+**Test-set browser** (sharp frame + reference boxes, "found k of N" per panel, filter by blur severity), **Blur playground**
+(synthetic motion blur with PSNR/SSIM against the sharp photo), **Batch** (many photos -> table + CSV), **About & results**.
+Extras: a blur meter that recommends a detector, change heat-maps (how much each model altered the image), magenta
+highlights for objects only the fine-tuned detector finds, a confidence slider that filters instantly, and zip/CSV downloads.
+
+Optional pretrained deblurring models (official NAFNet, MIT licence; download from the "Pretrained models" table of the NAFNet
+GitHub README and keep the file names):
+
+```
+weights\NAFNet-GoPro-width32.pth      weights\NAFNet-GoPro-width64.pth      weights\NAFNet-REDS-width64.pth
+```
+```powershell
+uv run python -m deblurdet pretrained-check        # expect: gopro_w32 17.1 M params, gopro_w64 67.9 M params
+uv run python -m deblurdet evaluate --split test --methods gopro_w32 gopro_w64 --no-lpips     # zero-shot rows in the test table
+uv run python -m deblurdet benchmark --methods gopro_w32 gopro_w64
+```
+Method names `gopro_w32`, `gopro_w64` and `reds_w64` also work in `evaluate`, `benchmark` and the demo. These models were trained on
+GoPro / REDS blur, not SloMoBlur, so their results here are zero-shot.
 
 ---------------------------------------------------------------------------------------------------
 
